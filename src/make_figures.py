@@ -1,4 +1,10 @@
-"""Regenerate all six manuscript figures.
+"""Regenerate all six manuscript figures (SG_1-excluded primary analysis).
+
+Differential expression is computed with pydeseq2 on the SG_1-excluded design
+(resistant group = SG_2, SG_3), and functional enrichment with GSEApy/Enrichr.
+A single FDR threshold (padj < 0.05, |log2FC| >= 1) is applied throughout.
+Enrichment queries the Enrichr web service, so an internet connection is
+required for Figures 1B and 4.
 
 Usage:
     python src/make_figures.py --result-dir /path/to/Result_X202SC22032478-Z01-F002 \
@@ -15,78 +21,91 @@ import numpy as np
 # Allow running as `python src/make_figures.py` from the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from analysis import ppi_hub_genes, reversibility, run_pca
-from data_io import (SAMPLES, VS_NT, count_das_events, count_fusions,
-                     load_diff_stat, load_enrichment, load_fpkm_group,
+from analysis import (deg_counts, enrich, ppi_hub_genes, reversibility,
+                      run_deseq, run_pca, sig_gene_names)
+from data_io import (ALL_SAMPLES, GROUP_MEMBERS, SAMPLES, VS_NT,
+                     count_das_events, count_fusions, load_fpkm_samples,
                      load_ppi, load_snp_function)
 from plot_style import (DOWN_COLOR, GROUP_COLORS, GROUP_ORDER, META_GREY,
                         UP_COLOR, apply_figure_style, panel_letter, set_frame,
                         style_group_ticks)
 
+
+def _term_value(res, gene_set, term_prefix, field):
+    """Extract a value for a term matching ``term_prefix`` in an enrichr frame.
+
+    field 'nlp' -> -log10(adjusted p); 'ratio' -> overlap gene ratio;
+    'count' -> overlap numerator. Returns np.nan if the term is absent.
+    """
+    sub = res[(res["Gene_set"] == gene_set)
+              & (res["Term"].str.startswith(term_prefix))]
+    if len(sub) == 0:
+        return np.nan
+    row = sub.iloc[0]
+    num, den = (int(x) for x in row["Overlap"].split("/"))
+    return {"nlp": -np.log10(row["Adjusted P-value"]),
+            "ratio": num / den, "count": num}[field]
+
 # ---------------------------------------------------------------- Figure 1
-# DEG counts per comparison + signed KEGG enrichment for the resistant state.
+# DEG counts per comparison (SG_1 excluded) + signed KEGG for the resistant state.
 
-KEGG_UP = ["Metabolism of xenobiotics by cytochrome P450",
-           "Glutathione metabolism",
-           "Antigen processing and presentation",
-           "Phagosome",
-           "NOD-like receptor signaling pathway"]
-KEGG_UP_SHORT = ["Xenobiotic metab. (CYP450)", "Glutathione metabolism",
-                 "Antigen presentation", "Phagosome", "NOD-like receptor"]
-
-KEGG_DOWN = ["DNA replication", "Homologous recombination",
-             "Fanconi anemia pathway", "Cell cycle", "Mismatch repair"]
-KEGG_DOWN_SHORT = ["DNA replication", "Homologous recomb.",
-                   "Fanconi anemia", "Cell cycle", "Mismatch repair"]
+# KEGG terms to display in panel B, with the short labels used on the axis.
+# At n = 2 the up-regulated detoxification pathways do not reach FDR
+# significance; the down-regulated DNA-replication signature dominates.
+KEGG_UP = {"Lysosome": "Lysosome",
+           "Glutathione metabolism": "Glutathione metabolism",
+           "Antigen processing and presentation": "Antigen presentation"}
+KEGG_DOWN = {"DNA replication": "DNA replication",
+             "Cell cycle": "Cell cycle",
+             "Mismatch repair": "Mismatch repair",
+             "Homologous recombination": "Homologous recomb."}
 
 
-def _signed_kegg(root):
-    up = load_enrichment(root, "KEGG", "SGvsNT", "UP")
-    dn = load_enrichment(root, "KEGG", "SGvsNT", "DOWN")
-
-    def value(df, name):
-        row = df[df["Description"] == name]
-        return float(row.iloc[0]["neg_log10_padj"]) if len(row) else np.nan
-
-    pts = [(s, value(up, n)) for n, s in zip(KEGG_UP, KEGG_UP_SHORT)]
-    pts += [(s, -value(dn, n)) for n, s in zip(KEGG_DOWN, KEGG_DOWN_SHORT)]
-    return sorted([p for p in pts if not np.isnan(p[1])], key=lambda t: t[1])
-
-
-def figure1(root, out):
-    stat = load_diff_stat(root).set_index("compare").reindex(VS_NT).reset_index()
+def figure1(root, out, results, enrich_sg):
     labels = ["DM\nvs NT", "SG\nvs NT", "RY\nvs NT"]
+    counts = {c: deg_counts(results[c]) for c in VS_NT}   # (total, up, down)
+    up = [counts[c][1] for c in VS_NT]
+    dn = [counts[c][2] for c in VS_NT]
 
     fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.0))
 
     ax = axes[0]
-    x = np.arange(len(stat))
-    ax.bar(x, stat["up"], color=UP_COLOR, width=0.6, label="up")
-    ax.bar(x, -stat["down"], color=DOWN_COLOR, width=0.6, label="down")
+    x = np.arange(len(VS_NT))
+    ax.bar(x, up, color=UP_COLOR, width=0.6, label="up")
+    ax.bar(x, [-d for d in dn], color=DOWN_COLOR, width=0.6, label="down")
     ax.axhline(0, color="black", lw=0.8)
-    for i, (u, d) in enumerate(zip(stat["up"], stat["down"])):
-        ax.text(i, u + 80, str(u), ha="center", fontsize=6, color=UP_COLOR)
-        ax.text(i, -d - 80, str(d), ha="center", va="top", fontsize=6, color=DOWN_COLOR)
+    for i, (u, d) in enumerate(zip(up, dn)):
+        ax.text(i, u + 30, str(u), ha="center", fontsize=6, color=UP_COLOR)
+        ax.text(i, -d - 30, str(d), ha="center", va="top", fontsize=6, color=DOWN_COLOR)
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    ax.set_ylabel("DEGs (nominal $p$ ≤ 0.05)")
-    ax.set_title("Transcriptional response scales\nresistant > recovered > vehicle")
+    ax.set_ylabel("DEGs (padj<0.05, |log$_2$FC|≥1)")
+    ax.set_title("FDR-controlled DEGs (SG_1 excluded)\nresistant > recovered > vehicle")
     ax.legend(loc="upper left", fontsize=6)
-    ax.margins(y=0.15)
+    ax.margins(y=0.18)
     set_frame(ax)
     panel_letter(ax, "a")
 
     ax = axes[1]
-    pts = _signed_kegg(root)
+    up_res, dn_res = enrich_sg["up"], enrich_sg["down"]
+    pts = [(lbl, _term_value(up_res, "KEGG_2019_Mouse", term, "nlp"))
+           for term, lbl in KEGG_UP.items()]
+    pts += [(lbl, -_term_value(dn_res, "KEGG_2019_Mouse", term, "nlp"))
+            for term, lbl in KEGG_DOWN.items()]
+    pts = sorted([p for p in pts if not np.isnan(p[1])], key=lambda t: t[1])
     names = [p[0] for p in pts]
     vals = [p[1] for p in pts]
     ax.barh(range(len(pts)), vals,
             color=[UP_COLOR if v > 0 else DOWN_COLOR for v in vals], height=0.7)
     ax.axvline(0, color="black", lw=0.8)
+    ax.axvline(1.30, color="#888888", ls=":", lw=0.7)   # FDR 0.05
+    ax.axvline(-1.30, color="#888888", ls=":", lw=0.7)
     ax.set_yticks(range(len(pts)))
     ax.set_yticklabels(names, fontsize=6)
-    ax.set_xlabel(r"$-\log_{10}$ padj (signed by direction)")
-    ax.set_title("Resistant cells: detox up,\nDNA-replication machinery down")
+    ax.set_xlabel(r"$-\log_{10}$ adjP (signed)")
+    ax.set_title("SG vs NT KEGG (SG_1 excluded):\n"
+                 "DNA replication down dominates; dotted = FDR 0.05",
+                 fontsize=7.5)
     set_frame(ax)
     panel_letter(ax, "b")
 
@@ -129,13 +148,20 @@ PROGRAMS = {
 
 
 def figure3(root, out):
-    fg = load_fpkm_group(root)
+    # Group means computed from per-sample FPKM with SG_1 excluded, so the
+    # SG column is the mean of SG_2 and SG_3.
+    fg = load_fpkm_samples(root)
+
+    def group_mean(row, g):
+        return float(np.mean([row[s] for s in GROUP_MEMBERS[g]]))
+
     rows, labels, blocks = [], [], []
     for program, genes in PROGRAMS.items():
         for gene in genes:
             hit = fg[fg["gene_name"] == gene]
             if len(hit):
-                rows.append([hit.iloc[0][g] for g in GROUP_ORDER])
+                r0 = hit.iloc[0]
+                rows.append([group_mean(r0, g) for g in GROUP_ORDER])
                 labels.append(gene)
         blocks.append((program, len(labels)))
 
@@ -156,7 +182,8 @@ def figure3(root, out):
         ax.text(len(GROUP_ORDER) + 0.05, (prev + end - 1) / 2, program,
                 fontsize=5.5, va="center", ha="left")
         prev = end
-    ax.set_title("Group-mean expression\n(row $z$-score)", fontsize=7.5)
+    ax.set_title("Group-mean expression (row $z$-score)\nSG = mean(SG_2, SG_3)",
+                 fontsize=7)
     cb = fig.colorbar(im, ax=ax, shrink=0.35, pad=0.32, aspect=10)
     cb.set_label("$z$", fontsize=6)
     cb.ax.tick_params(labelsize=5)
@@ -166,53 +193,58 @@ def figure3(root, out):
 
 
 # ---------------------------------------------------------------- Figure 4
-GO_UP = ["defense response to other organism", "response to bacterium",
-         "response to interferon-beta", "glutathione transferase activity",
-         "lysosome"]
-GO_DOWN = ["DNA replication", "DNA repair", "double-strand break repair",
-           "replication fork", "DNA recombination"]
+# GO Biological Process dot-plot for the resistant state (SG_1 excluded),
+# from GSEApy/Enrichr. Up: type I interferon; down: DNA replication.
+GO_UP = ["cellular response to type I interferon",
+         "type I interferon signaling pathway",
+         "regulation of epidermal cell differentiation"]
+GO_DOWN = ["DNA replication initiation", "DNA-dependent DNA replication",
+           "mitotic DNA replication",
+           "double-strand break repair via break-induced"]
 
 
-def _go_rows(root, direction, names):
-    df = load_enrichment(root, "GO", "SGvsNT", direction)
+def _go_rows(res, terms):
     out = []
-    for name in names:
-        hit = df[df["Description"] == name]
-        if len(hit):
-            r = hit.iloc[0]
-            out.append((name, r["gene_ratio"], int(r["Count"]), r["Category"]))
+    for term in terms:
+        ratio = _term_value(res, "GO_Biological_Process_2021", term, "ratio")
+        count = _term_value(res, "GO_Biological_Process_2021", term, "count")
+        if not np.isnan(ratio):
+            out.append((term, ratio, int(count)))
     return out
 
 
-def figure4(root, out):
-    up = _go_rows(root, "UP", GO_UP)
-    dn = _go_rows(root, "DOWN", GO_DOWN)
+def figure4(root, out, enrich_sg):
+    up = _go_rows(enrich_sg["up"], GO_UP)
+    dn = _go_rows(enrich_sg["down"], GO_DOWN)
     rows = [("down", r) for r in dn[::-1]] + [("up", r) for r in up[::-1]]
 
-    fig, ax = plt.subplots(figsize=(5.4, 4.2))
-    labels = []
-    for i, (direction, (name, ratio, count, cat)) in enumerate(rows):
-        ax.scatter(ratio, i, s=count * 3.5,
+    fig, ax = plt.subplots(figsize=(4.8, 3.9))
+    labels, ratios = [], [r[1][1] for r in rows]
+    for i, (direction, (name, ratio, count)) in enumerate(rows):
+        ax.scatter(ratio, i, s=count * 8,
                    c=UP_COLOR if direction == "up" else DOWN_COLOR,
                    alpha=0.85, edgecolor="white", linewidth=0.6, zorder=3)
-        labels.append(f"{name}  ({cat})")
+        labels.append(name)
     ax.set_yticks(range(len(rows)))
     ax.set_yticklabels(labels, fontsize=6.5)
     ax.set_xlabel("Gene ratio")
-    ax.set_title("GO enrichment in resistant cells (SG vs NT):\n"
-                 "immune/detox terms up, DNA replication & repair down")
+    xlo = max(0, min(ratios) - 0.06)
+    xhi = max(ratios) + 0.06
+    ax.set_xlim(xlo, xhi)
+    ax.set_ylim(-0.7, len(rows) - 0.3)
+    ax.set_title("GO enrichment SG vs NT, FDR<0.05 (SG_1 excluded):\n"
+                 "type I interferon up, DNA replication down", fontsize=7.5)
     ax.axhline(len(dn) - 0.5, color="#cccccc", lw=0.8, ls="--")
-    xmax = ax.get_xlim()[1]
-    ax.text(xmax * 0.98, len(dn) - 0.5 + 0.3, "UP", fontsize=6,
-            color=UP_COLOR, ha="right", fontweight="bold")
-    ax.text(xmax * 0.98, len(dn) - 0.5 - 0.3, "DOWN", fontsize=6,
-            color=DOWN_COLOR, ha="right", va="top", fontweight="bold")
-    ax.margins(x=0.15, y=0.06)
-    for count in (20, 50, 90):
-        ax.scatter([], [], s=count * 3.5, c="#888888", alpha=0.7,
+    ax.text(xlo + 0.004, len(dn) - 0.5 + 0.30, "UP", fontsize=6.5,
+            color=UP_COLOR, ha="left", fontweight="bold")
+    ax.text(xlo + 0.004, len(dn) - 0.5 - 0.30, "DOWN", fontsize=6.5,
+            color=DOWN_COLOR, ha="left", va="top", fontweight="bold")
+    for count in (5, 15, 40):
+        ax.scatter([], [], s=count * 8, c="#888888", alpha=0.7,
                    edgecolor="white", label=str(count))
     ax.legend(title="gene count", fontsize=6, title_fontsize=6,
-              loc="lower right", labelspacing=1.1, borderpad=0.8)
+              loc="center left", bbox_to_anchor=(1.02, 0.5),
+              labelspacing=1.4, borderpad=0.8, framealpha=0)
     set_frame(ax)
     fig.tight_layout()
     fig.savefig(out / "fig4_go_enrichment.png")
@@ -253,7 +285,7 @@ def figure5(root, out):
     ax.set_xticklabels(GROUP_ORDER)
     style_group_ticks(ax)
     ax.set_ylabel("Missense variants / sample")
-    ax.set_title("No mutational-burden increase\nin resistant cells")
+    ax.set_title("No increase in expressed coding\nvariants in resistant cells")
     set_frame(ax)
     panel_letter(ax, "b")
 
@@ -298,27 +330,30 @@ def figure5(root, out):
 
 
 # ---------------------------------------------------------------- Figure 6
-def figure6(root, out):
-    sig, summary = reversibility(root)
+def figure6(root, out, results):
+    sig, summary = reversibility(results["SGvsNT"], results["RYvsNT"])
+    # A gene is coloured as "reverting" if it lost significance in RY or its
+    # magnitude dropped below half of the resistant fold change.
+    reverting = (sig["padj_RYvsNT"] >= summary["padj_cutoff"]) | \
+                (sig["lfc_RYvsNT"].abs() < 0.5 * sig["lfc_SGvsNT"].abs())
     fig, ax = plt.subplots(figsize=(3.4, 3.2))
     ax.axhline(0, color="#cccccc", lw=0.8, zorder=1)
     ax.axvline(0, color="#cccccc", lw=0.8, zorder=1)
     lim = [-13, 13]
     ax.plot(lim, lim, ls="--", color=META_GREY, lw=0.9, zorder=1)
-    rev = sig["reverted"]
-    ax.scatter(sig.loc[rev, "lfc_SGvsNT"], sig.loc[rev, "lfc_RYvsNT"], s=9,
-               c=GROUP_COLORS["RY"], alpha=0.5, edgecolor="none", zorder=2,
-               label=f"reverted ({summary['pct_reverted']:.0f}%)")
-    ax.scatter(sig.loc[~rev, "lfc_SGvsNT"], sig.loc[~rev, "lfc_RYvsNT"], s=9,
-               c=UP_COLOR, alpha=0.6, edgecolor="none", zorder=3,
-               label=f"persistent ({100 - summary['pct_reverted']:.0f}%)")
+    ax.scatter(sig.loc[reverting, "lfc_SGvsNT"], sig.loc[reverting, "lfc_RYvsNT"],
+               s=6, c=GROUP_COLORS["RY"], alpha=0.4, edgecolor="none", zorder=2,
+               label=f"reverting ({100 * reverting.mean():.0f}%)")
+    ax.scatter(sig.loc[~reverting, "lfc_SGvsNT"], sig.loc[~reverting, "lfc_RYvsNT"],
+               s=6, c=UP_COLOR, alpha=0.5, edgecolor="none", zorder=3,
+               label=f"retained ({100 * (~reverting).mean():.0f}%)")
     ax.set_xlim(lim)
     ax.set_ylim(lim)
     ax.set_xlabel(r"Resistant vs. control (log$_2$FC)")
     ax.set_ylabel(r"Recovered vs. control (log$_2$FC)")
-    ax.set_title(f"{summary['pct_reverted']:.0f}% of the resistance signature\n"
-                 "reverses on drug withdrawal")
-    ax.annotate("no reversal", (9.5, 9.5), fontsize=6, color=META_GREY,
+    ax.set_title("Resistance signature largely reverses\n"
+                 "on withdrawal (SG_1 excluded)", fontsize=8)
+    ax.annotate("no change", (9.5, 9.5), fontsize=6, color=META_GREY,
                 rotation=45, ha="center", va="bottom")
     ax.legend(loc="lower right", fontsize=6, handletextpad=0.2)
     set_frame(ax)
@@ -326,9 +361,6 @@ def figure6(root, out):
     fig.savefig(out / "fig6_reversibility.png")
     plt.close(fig)
     return summary
-
-
-FIGURES = [figure1, figure2, figure3, figure4, figure5, figure6]
 
 
 def main():
@@ -343,12 +375,26 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     apply_figure_style(sizes=(8, 7, 6))
-    for fn in FIGURES:
-        result = fn(root, out)
-        print(f"[ok] {fn.__name__}")
-        if isinstance(result, dict):
-            for k, v in result.items():
-                print(f"     {k}: {v}")
+
+    # Differential expression once for the three vs-NT contrasts (SG_1 excluded).
+    print("[..] running pydeseq2 (SG_1 excluded) for DM/SG/RY vs NT ...")
+    results = {name: run_deseq(root, name[:2], name[-2:]) for name in VS_NT}
+    for name in VS_NT:
+        print(f"     {name}: DEGs (total,up,down) = {deg_counts(results[name])}")
+
+    # Enrichment for the resistant contrast (GSEApy/Enrichr; needs internet).
+    print("[..] running GSEApy/Enrichr for SG vs NT up/down ...")
+    enrich_sg = {d: enrich(sig_gene_names(results["SGvsNT"], d))
+                 for d in ("up", "down")}
+
+    figure1(root, out, results, enrich_sg); print("[ok] figure1")
+    figure2(root, out); print("[ok] figure2")
+    figure3(root, out); print("[ok] figure3")
+    figure4(root, out, enrich_sg); print("[ok] figure4")
+    figure5(root, out); print("[ok] figure5")
+    summary = figure6(root, out, results); print("[ok] figure6")
+    for k, v in summary.items():
+        print(f"     {k}: {v}")
     print(f"\nFigures written to {out.resolve()}")
 
 

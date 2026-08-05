@@ -9,15 +9,34 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-SAMPLES = ["NT_1", "NT_2", "NT_3",
-           "DM_1", "DM_2", "DM_3",
-           "SG_1", "SG_2", "SG_3",
-           "RY_1", "RY_2", "RY_3"]
+# --- Sample / group definitions -------------------------------------------
+# All twelve sequenced samples.
+ALL_SAMPLES = ["NT_1", "NT_2", "NT_3",
+               "DM_1", "DM_2", "DM_3",
+               "SG_1", "SG_2", "SG_3",
+               "RY_1", "RY_2", "RY_3"]
 
-GROUPS = ["NT"] * 3 + ["DM"] * 3 + ["SG"] * 3 + ["RY"] * 3
+# SG_1 is a lower-quality, high-variance outlier (lowest library size; lowest
+# within-group correlation; see analysis.sg1_diagnostics and Supplementary
+# Figure S1). It is EXCLUDED from all primary analyses, so the resistant (SG)
+# group is defined as SG_2 + SG_3 (n = 2). NT, DM, RY keep three replicates.
+EXCLUDED_SAMPLES = ["SG_1"]
+SAMPLES = [s for s in ALL_SAMPLES if s not in EXCLUDED_SAMPLES]
+
+# Group membership for the PRIMARY (SG_1-excluded) design.
+GROUP_MEMBERS = {
+    "NT": ["NT_1", "NT_2", "NT_3"],
+    "DM": ["DM_1", "DM_2", "DM_3"],
+    "SG": ["SG_2", "SG_3"],          # SG_1 excluded
+    "RY": ["RY_1", "RY_2", "RY_3"],
+}
+GROUPS = [g for g in ("NT", "DM", "SG", "RY") for _ in GROUP_MEMBERS[g]]
 
 # NT is the drug-naive reference for all primary comparisons.
-COMPARISONS = ["DMvsNT", "SGvsNT", "RYvsNT", "SGvsDM", "RYvsDM"]
+# Each entry is (test_group, reference_group).
+COMPARISONS = [("DM", "NT"), ("SG", "NT"), ("RY", "NT"),
+               ("SG", "DM"), ("RY", "DM")]
+COMPARISON_NAMES = [f"{t}vs{r}" for t, r in COMPARISONS]
 
 VS_NT = ["DMvsNT", "SGvsNT", "RYvsNT"]
 
@@ -37,8 +56,23 @@ def load_fpkm_group(root):
 
 
 def load_counts(root):
-    """Raw gene-level read counts."""
+    """Raw gene-level read counts (full table with annotation columns)."""
     return _read_tsv(Path(root) / "3.Quant/1.Count/gene_count.xls")
+
+
+def load_count_matrix(root, samples=None):
+    """Integer count matrix (gene_id index x samples) for DESeq2/pydeseq2.
+
+    Defaults to the SG_1-excluded sample set (``SAMPLES``). Rounds the
+    provider's counts to integers as required by the negative-binomial model.
+    Also returns the gene_id -> gene_name mapping.
+    """
+    if samples is None:
+        samples = SAMPLES
+    gc = load_counts(root)
+    mat = gc.set_index("gene_id")[samples].round().astype(int)
+    name_map = gc.set_index("gene_id")["gene_name"]
+    return mat, name_map
 
 
 def load_diff_stat(root):

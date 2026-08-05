@@ -6,21 +6,34 @@ cell line.
 
 ## Summary of the finding
 
-Resistance to SMO inhibition in this model is **a reversible, drug-tolerant
-"persister" state — not reactivation of Hedgehog signalling**:
+Resistance to SMO inhibition in this model is consistent with **a reversible,
+transcriptionally encoded drug-tolerant persister-like state — not
+reactivation of Hedgehog signalling**:
 
 1. **Hedgehog output is suppressed, not restored.** In resistant cells *Gli1*
-   falls from ~4.7 to 0.2 FPKM and the drug target *Smo* from 28.9 to 11.6.
+   falls from ~4.7 to 0.3 FPKM and the drug target *Smo* from 28.9 to 13.9.
    Cells survive while canonical Hh transcription is at its lowest.
-2. **Resistant cells detoxify and stop dividing.** Up: xenobiotic cytochrome
-   P450 metabolism, glutathione conjugation, and an interferon module
-   (*Isg15*, *Oas1a*, *Ifit1/3*, *Irf7*). Down: DNA replication, cell cycle,
-   homologous recombination, Fanconi-anaemia and mismatch repair.
-3. **89% of the signature reverses after drug withdrawal.** Of 886 genes
-   significantly changed in resistant cells (padj < 0.05, |log2FC| >= 1), 791
-   revert toward baseline in recovered cells, retaining a median of only 22%
-   of their original fold change. Mutational burden, gene fusions, and
-   splicing are *not* elevated — arguing for non-genetic adaptation.
+2. **The dominant feature is proliferative arrest.** Down (robustly): DNA
+   replication, cell cycle, and DNA-repair machinery — the strongest and most
+   reproducible signal. Up: a type I interferon module (*Isg15*, *Oas1a*,
+   *Ifit1/3*, *Irf7*) and individual stress-defence / detoxification genes
+   (e.g. *Serpina3n*, *Gsta4*). Broad pathway-level detoxification enrichment
+   is weaker in the primary two-replicate analysis and is reported as
+   suggestive (see the SG_1 note below).
+3. **The signature largely reverses after drug withdrawal.** Of the SG-vs-NT
+   signature genes, ~82% lose significance in recovered cells and ~63% return
+   toward baseline with reduced magnitude; ~36% overshoot in the opposite
+   direction. Expressed coding variants and gene fusions are *not* elevated —
+   consistent with (though not proof of) non-genetic adaptation.
+
+> **Primary analysis excludes SG_1.** One resistant replicate (`SG_1`) is a
+> lower-quality, high-variance outlier (lowest library size; within-group
+> correlation 0.76 vs 0.95 for SG_2/SG_3). It is **excluded from all primary
+> analyses**, so the resistant group is `SG_2 + SG_3` (n = 2). Excluding SG_1
+> does not change the direction of the biology (all-gene log2FC correlation
+> *r* = 0.89; 98.1% sign agreement) but increases power. The pathway-level
+> detoxification signal was substantially driven by SG_1 and is therefore
+> reported cautiously.
 
 ## Experimental design
 
@@ -31,8 +44,10 @@ Resistance to SMO inhibition in this model is **a reversible, drug-tolerant
 | `SG`  | Resistant | Parental cells + sublethal SMO inhibitor, 3 weeks |
 | `RY`  | Recovered | Drug removed from resistant cells, 3 weeks recovery |
 
-n = 3 biological replicates per group (12 samples). `NT` is the reference for
-all primary comparisons. Mouse reference: Ensembl GRCm38 (release 94).
+n = 3 biological replicates per group (12 samples sequenced). `NT` is the
+reference for all primary comparisons. Mouse reference: Ensembl GRCm38
+(release 94). **The resistant group is analysed as n = 2 (SG_2, SG_3);** the
+outlier replicate SG_1 is excluded (see summary above).
 
 ## Installation
 
@@ -58,9 +73,16 @@ python src/make_tables.py  --result-dir /path/to/Result_X202SC22032478-Z01-F002 
                            --out tables
 ```
 
-`make_tables.py` writes `tables/key_numbers.json`, which is the machine-readable
-record of the headline statistics (signature size, percent reverted, median
-fraction retained, Pearson *r*).
+Both scripts recompute differential expression from raw counts with
+**pydeseq2** (SG_1-excluded design) and functional enrichment with
+**GSEApy/Enrichr**, so they reproduce the numbers reported in the manuscript
+directly rather than reading the provider's precomputed tables. Enrichment
+(Figures 1B and 4, Table 2) queries the Enrichr web service and therefore
+needs an internet connection.
+
+`make_tables.py` writes `tables/key_numbers.json` (reversibility statistics)
+and `tables/supp_sg1_sensitivity.csv` (the SG_1 inclusion sensitivity test:
+n = 2 vs n = 3 DEG counts, log2FC correlation, and sign agreement).
 
 ## Figures
 
@@ -77,34 +99,46 @@ fraction retained, Pearson *r*).
 
 ```
 src/
-  data_io.py       loaders for the deliverable tree (tab-separated .xls files)
-  analysis.py      PCA, reversibility quantification, PPI hub ranking
+  data_io.py       loaders + sample/group definitions (SG_1 excluded)
+  analysis.py      pydeseq2 DE, GSEApy/Enrichr enrichment, PCA,
+                   reversibility, SG_1 diagnostics + inclusion sensitivity
   plot_style.py    shared figure style and group colour palette
   make_figures.py  regenerates all six figures
-  make_tables.py   regenerates tables + key_numbers.json
+  make_tables.py   regenerates tables + key_numbers.json + SG_1 sensitivity
 ```
+
+## Analysis threshold
+
+A single false-discovery-rate criterion — **padj < 0.05 and |log2FC| >= 1** —
+is applied uniformly to all differential-expression, enrichment, and
+reversibility analyses. Differential expression uses pydeseq2 (a Python
+implementation of the DESeq2 negative-binomial model); enrichment uses
+GSEApy/Enrichr (GO Biological Process and KEGG mouse libraries).
 
 ## Notes on the source data
 
 - The deliverable's `.xls` files are **tab-separated text**, not Excel
   binaries — they must be read with `sep='\t'` (handled in `data_io.py`).
-- The pipeline's headline DEG counts use **DESeq2 nominal p <= 0.05 with no
-  fold-change filter** (see the `threshold` column of `diff_stat.xls`). The
-  stricter padj < 0.05 & |log2FC| >= 1 criterion is applied only in the
-  reversibility analysis, where it is stated explicitly.
-- One resistant replicate (`SG_1`) returns an outlying 85 fusion calls versus
-  2 and 4 in the other two replicates; it is treated as technical noise rather
-  than a recurrent rearrangement.
+- One resistant replicate (`SG_1`) is a lower-quality, high-variance outlier
+  (lowest library size; lowest within-group correlation; an anomalous 85
+  fusion calls versus 2 and 4 in SG_2/SG_3). It is excluded from all primary
+  analyses; `analysis.sg1_diagnostics` and `analysis.sg1_sensitivity`
+  reproduce the quality-control evidence and the inclusion sensitivity test.
 
-## Upstream processing
+## Two processing pipelines
 
-Alignment and quantification were performed by the sequencing provider:
-HISAT2 (alignment) → featureCounts (quantification) → DESeq2 (differential
-expression), with clusterProfiler (GO/KEGG/Reactome enrichment), STRING (PPI),
-rMATS (splicing), GATK + SnpEff (variants), and STAR-Fusion (fusions). This
-repository consumes those outputs; it does not re-run read alignment.
+1. **Sequencing-provider deliverable** (upstream, not re-run here): HISAT2
+   (alignment) → featureCounts (quantification), with the provider's original
+   DESeq2, clusterProfiler (GO/KEGG/Reactome), STRING (PPI), rMATS (splicing),
+   GATK + SnpEff (variants), and STAR-Fusion (fusions).
+2. **This repository's re-analysis** (what the manuscript reports): raw counts
+   → pydeseq2 (SG_1-excluded differential expression) → GSEApy/Enrichr
+   (enrichment), with scikit-learn (PCA) and Matplotlib (figures), in Python.
+
+Read alignment is not re-run; the repository starts from the provider's count
+matrix and downstream tables.
 
 ## Requirements
 
-Python >= 3.9 with pandas, numpy, scipy, scikit-learn, matplotlib
-(see `requirements.txt`).
+Python >= 3.9 with pandas, numpy, scipy, scikit-learn, matplotlib, pydeseq2,
+and gseapy (see `requirements.txt`).
