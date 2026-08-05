@@ -1,0 +1,61 @@
+name: smoke-test
+
+# Structural smoke test: installs dependencies, verifies the import chain,
+# and checks that each script's command-line interface loads. The RNA-seq
+# deliverable tree is not part of the repository, so this does not run the
+# analysis on real data.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.12"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify the import chain
+        env:
+          PYTHONPATH: src
+        run: |
+          python -c "import data_io, analysis, plot_style, make_figures, make_tables; print('import chain OK')"
+
+      - name: Check sample/group definitions (SG_1 excluded)
+        env:
+          PYTHONPATH: src
+        run: |
+          python - <<'PY'
+          import data_io as d
+          assert 'SG_1' in d.EXCLUDED_SAMPLES, 'SG_1 must be excluded'
+          assert 'SG_1' not in d.SAMPLES, 'SG_1 leaked into SAMPLES'
+          assert d.GROUP_MEMBERS['SG'] == ['SG_2', 'SG_3'], d.GROUP_MEMBERS['SG']
+          assert len(d.SAMPLES) == 11 and len(d.GROUPS) == 11
+          assert d.COMPARISON_NAMES == ['DMvsNT', 'SGvsNT', 'RYvsNT', 'SGvsDM', 'RYvsDM']
+          print('sample/group definitions OK')
+          PY
+
+      - name: Check script command-line interfaces
+        run: |
+          python src/make_figures.py --help
+          python src/make_tables.py --help
