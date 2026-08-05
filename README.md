@@ -140,5 +140,6 @@ matrix and downstream tables.
 
 ## Requirements
 
-Python >= 3.9 with pandas, numpy, scipy, scikit-learn, matplotlib, pydeseq2,
-and gseapy (see `requirements.txt`).
+Python >= 3.11 (required by pydeseq2 >= 0.5.3) with pandas, numpy, scipy,
+scikit-learn, matplotlib, pydeseq2, and gseapy (see `requirements.txt`).
+Continuous integration tests the import chain on Python 3.11, 3.12, and 3.13.
